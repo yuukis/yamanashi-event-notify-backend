@@ -83,16 +83,22 @@ def check_database_is_writable():
     """Fail at startup rather than on the first write, for example when the
     mounted directory belongs to another user."""
     path = db.engine.url.database
-    if path and os.path.isfile(path):
-        # SQLite also creates a journal file next to the database.
-        for target in (path, os.path.dirname(path)):
-            if not os.access(target, os.W_OK):
-                raise RuntimeError(f"Database is not writable: {target}")
+    if not path:
+        return
+    # Check the directory first: SQLite creates a journal file in it, and the
+    # database is not visible at all if the directory cannot be entered.
+    directory = os.path.dirname(path)
+    if os.path.isdir(directory) and not os.access(directory, os.W_OK | os.X_OK):
+        raise RuntimeError(f"Database is not writable: {directory}")
+    if os.path.isfile(path) and not os.access(path, os.R_OK | os.W_OK):
+        raise RuntimeError(f"Database is not writable: {path}")
 
 
 with app.app_context():
-    db.create_all()
+    # Before create_all(), which fails with a less helpful message if the
+    # database cannot even be read.
     check_database_is_writable()
+    db.create_all()
 
 
 class NoRedirectSession(requests.Session):
