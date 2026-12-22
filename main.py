@@ -29,7 +29,8 @@ CROSS_ORIGIN = os.environ.get("CROSS_ORIGIN")
 # Without these every push fails, so refuse to start instead of looking healthy.
 for name in ("VAPID_PRIVATE_KEY", "VAPID_EMAIL"):
     if not os.environ.get(name):
-        raise SystemExit(f"Required environment variable is not set: {name}")
+        # Not SystemExit: Gunicorn would keep restarting the worker.
+        raise RuntimeError(f"Required environment variable is not set: {name}")
 if not CROSS_ORIGIN:
     logging.warning("CROSS_ORIGIN is not set; cross-origin browser requests "
                     "will be blocked")
@@ -78,8 +79,20 @@ class EventState(db.Model):
     last_uids = db.Column(db.JSON, nullable=False)
 
 
+def check_database_is_writable():
+    """Fail at startup rather than on the first write, for example when the
+    mounted directory belongs to another user."""
+    path = db.engine.url.database
+    if path and os.path.isfile(path):
+        # SQLite also creates a journal file next to the database.
+        for target in (path, os.path.dirname(path)):
+            if not os.access(target, os.W_OK):
+                raise RuntimeError(f"Database is not writable: {target}")
+
+
 with app.app_context():
     db.create_all()
+    check_database_is_writable()
 
 
 class NoRedirectSession(requests.Session):

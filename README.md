@@ -3,7 +3,7 @@
 ## About the Project
 
 This is a backend service that periodically fetches event information for Yamanashi Prefecture and delivers notifications to users via Web Push.  
-Built with Flask, APScheduler, Web Push, and SQLite.
+Built with Flask, Gunicorn, APScheduler, Web Push, and SQLite.
 
 ## Features
 
@@ -45,14 +45,20 @@ cp .env.sample .env
 
 ### 4. Start with Docker
 ```bash
+mkdir -p instance
+sudo chown -R 10001:10001 instance
 docker-compose up --build
 ```
+
+The container runs as an unprivileged user (UID 10001), so that user must own `instance/`, which holds the subscription database. The API listens on `127.0.0.1:5000` only; put a reverse proxy in front of it to publish it. Set `BIND_ADDRESS` or `PORT` in `.env` to change this.
+
+See [docs/deployment.ja.md](docs/deployment.ja.md) (Japanese) for production setup and moving to another server.
 
 The image contains neither `.env` nor the subscription database. If you use plain `docker run` instead of Compose, pass the environment and mount a volume for `/app/instance`; without the volume, all subscriptions are lost when the container is recreated:
 
 ```bash
 docker build -t yamanashi-event-notify-backend .
-docker run -p 5000:5000 --env-file .env \
+docker run -p 127.0.0.1:5000:5000 --env-file .env \
   -v "$(pwd)/instance:/app/instance" yamanashi-event-notify-backend
 ```
 

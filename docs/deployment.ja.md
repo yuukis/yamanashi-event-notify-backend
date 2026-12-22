@@ -1,0 +1,152 @@
+# 本番環境の構築と移行
+
+Ubuntu のサーバーに Docker と Nginx で構築する手順です。`notify.example.com` は実際のドメインに置き換えてください。コマンドは sudo を使える管理用ユーザーで実行します。
+
+## 方針
+
+- 本番のファイルは root 所有にし、開発用ユーザーから `.env` と DB を読めないようにする
+- 開発用ユーザーを `docker` グループに入れない（実質的に root 権限と同じになるため）
+- アプリは `127.0.0.1` だけで待ち受け、外部には Nginx から HTTPS で公開する
+- `.env`（VAPID 秘密鍵）と DB のバックアップを同じ場所に置かない。両方そろうと、なりすまし通知を送れる
+
+## 既存の環境を更新する場合
+
+コンテナが一般ユーザー（UID 10001）で動くようになったため、**最初の 1 回だけ DB の所有者を変更します**。変更しないと、`Database is not writable` というエラーで起動しません。
+
+更新前に「[バックアップ](#バックアップ)」の手順で DB を保存してから、リポジトリのディレクトリで実行します。`--project-name` などを付けて運用している場合は、同じオプションを付けてください。
+
+```bash
+git pull
+sudo docker-compose build --pull
+sudo docker-compose down
+sudo chown -R 10001:10001 instance
+sudo chmod 700 instance
+sudo docker-compose up -d
+sudo docker-compose logs --tail 50
+```
+
+Nginx が別のサーバーや別のコンテナで動いている場合、`127.0.0.1` には接続できません。`.env` の `BIND_ADDRESS` に、Nginx から接続できるアドレスを指定してください。
+
+## 新しいサーバーに構築する
+
+### 1. パッケージとファイアウォール
+
+```bash
+sudo apt update
+sudo apt install docker.io docker-compose-v2 nginx certbot python3-certbot-nginx
+sudo ufw allow OpenSSH
+sudo ufw allow 'Nginx Full'
+sudo ufw enable
+sudo ufw status
+```
+
+SSH を標準以外のポートで使っている場合は、`ufw enable` の前にそのポートを許可してください。許可しないと接続できなくなります。
+
+### 2. アプリの配置
+
+```bash
+sudo install -d -m 700 /opt/yamanashi-event-notify-backend
+sudo git clone https://github.com/yuukis/yamanashi-event-notify-backend.git /opt/yamanashi-event-notify-backend
+sudo -i
+cd /opt/yamanashi-event-notify-backend
+install -m 600 .env.sample .env
+install -d -m 700 -o 10001 -g 10001 instance
+nano .env
+docker compose build --pull
+```
+
+以降の `docker compose` と `instance/` の操作は、この root のシェルで、このディレクトリから実行します。
+
+**移行の場合は、`.env` に旧サーバーと同じ VAPID 鍵を設定します。** 新しい鍵にすると、すべての利用者の再登録が必要になります。
+
+### 3. Nginx
+
+```bash
+cp deploy/nginx.conf.example /etc/nginx/sites-available/notify
+nano /etc/nginx/sites-available/notify
+ln -s /etc/nginx/sites-available/notify /etc/nginx/sites-enabled/notify
+nginx -t && systemctl reload nginx
+```
+
+## 旧サーバーから移行する
+
+API の URL と VAPID 鍵が変わらなければ、利用者の再登録は不要です。切り替え中は、新しい登録と解除が一時的にできなくなります。
+
+**新旧のサーバーを同時に動かさないでください。** 同じ通知が 2 回届きます。
+
+1. 前日までに、DNS の TTL を短くする（300 秒など）
+2. 新しいサーバーで、上の「新しいサーバーに構築する」を済ませる（アプリはまだ起動しない）
+3. 旧サーバーでアプリを停止し、DB を取り出す
+
+   ```bash
+   sudo docker stop yamanashi-event-notify-backend
+   sudo install -m 600 -o "$USER" instance/subscriptions.db ~/subscriptions.db
+   ```
+
+4. 手元の PC を経由して、新しいサーバーの管理用ユーザーに DB を送る
+
+   ```bash
+   scp -3 old-server:subscriptions.db new-server:subscriptions.db
+   ```
+
+5. 新しいサーバーの root のシェルで、DB を配置して起動する（`<管理用ユーザー>` は置き換える）
+
+   ```bash
+   install -m 600 -o 10001 -g 10001 /home/<管理用ユーザー>/subscriptions.db instance/subscriptions.db
+   docker compose up -d
+   docker compose logs --tail 50
+   curl http://127.0.0.1:5000/
+   ```
+
+   ログに `Scheduler started` が出て、`{"status":"ok"}` が返れば成功です。
+
+6. DNS を新しいサーバーに向ける。IPv6 の AAAA レコードがある場合は、それも変更または削除する
+7. DNS の反映後、証明書を取得する
+
+   ```bash
+   certbot --nginx -d notify.example.com --redirect
+   certbot renew --dry-run
+   curl https://notify.example.com/
+   ```
+
+8. 実際のブラウザで、登録と通知の受信を確認する
+
+### 切り戻し
+
+新しいサーバーで `docker compose down` を実行し、DNS を戻してから、旧サーバーで `sudo docker start yamanashi-event-notify-backend` を実行します。移行後の登録も残したい場合は、旧サーバーを起動する前に、新しいサーバーの DB を書き戻します。
+
+### 移行後の片付け
+
+新しいサーバーで問題がないことを確認してから行います。
+
+- 新旧のサーバーと手元に残った、転送用の `subscriptions.db` を削除する
+- 旧サーバーの `.env`、DB、バックアップ、Docker イメージを削除する。以前のイメージには `.env` や DB が含まれている可能性がある
+- DNS の TTL を元に戻す
+
+## バックアップ
+
+稼働中でも安全にコピーできます。
+
+```bash
+sudo docker exec yamanashi-event-notify-backend python -c "
+import sqlite3, time
+dst = time.strftime('/app/instance/backup-%Y%m%d-%H%M%S.db')
+s = sqlite3.connect('file:/app/instance/subscriptions.db?mode=ro', uri=True)
+d = sqlite3.connect(dst)
+s.backup(d)
+print(dst, d.execute('select count(*) from subscription').fetchone()[0])"
+```
+
+`instance/` に作成されるので、別の場所にもコピーしてください。
+
+## 更新
+
+```bash
+sudo -i
+cd /opt/yamanashi-event-notify-backend
+git pull
+docker compose build --pull
+docker compose up -d
+```
+
+コードに変更がなくても、ベースイメージの更新を取り込むため、月に 1 回ほど実行してください。

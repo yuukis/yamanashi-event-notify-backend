@@ -13,3 +13,9 @@ __pycache__/
 *.py[cod]
 .venv/
 venv/
+
+# Not needed at runtime
+.github/
+deploy/
+docs/
+tests/
