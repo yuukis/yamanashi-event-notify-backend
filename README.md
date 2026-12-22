@@ -50,7 +50,7 @@ sudo chown -R 10001:10001 instance
 docker-compose up --build
 ```
 
-The container runs as an unprivileged user (UID 10001), so that user must own `instance/`, which holds the subscription database. The API listens on `127.0.0.1:5000` only; put a reverse proxy in front of it to publish it. Set `BIND_ADDRESS` or `PORT` in `.env` to change this.
+The container runs as an unprivileged user (UID 10001), so that user must own `instance/`, which holds the subscription database. The API listens on `127.0.0.1:5000` only; put a reverse proxy in front of it to publish it. Set `BIND_ADDRESS` or `PORT` in `.env` to change this, but do not use a public address: ports published by Docker can bypass ufw.
 
 See [docs/deployment.ja.md](docs/deployment.ja.md) (Japanese) for production setup and moving to another server.
 
@@ -67,6 +67,7 @@ If an existing container keeps its database only inside the container, copy it o
 ```bash
 mkdir -p instance
 docker cp <container>:/app/instance/. ./instance
+sudo chown -R 10001:10001 instance
 ```
 
 Or run locally:

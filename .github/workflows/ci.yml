@@ -69,6 +69,22 @@ jobs:
           docker compose exec -T backend sh -c '! touch main.py 2>/dev/null'
           sudo test -s instance/subscriptions.db
           [ "$(docker compose port backend 5000)" = 127.0.0.1:5000 ]
+      - name: Check that the rate limit covers a whole IPv6 /64
+        run: |
+          for a in 2001:db8:0:1::1 2001:db8:0:1:ffff::2 2001:db8:0:2::1; do
+            sudo ip -6 addr add "$a/128" dev lo
+          done
+          docker run -d --name nginx --network host \
+            -v "$PWD/deploy/nginx.conf.example:/etc/nginx/conf.d/default.conf:ro" nginx:stable
+          curl --fail --silent --retry 15 --retry-delay 1 --retry-all-errors http://127.0.0.1/
+          status() {
+            curl --silent --output /dev/null --write-out '%{http_code}' --interface "$1" 'http://[2001:db8:0:1::1]/'
+          }
+          [ "$(status 2001:db8:0:1::1)" = 200 ]
+          for i in $(seq 40); do status 2001:db8:0:1::1 > /dev/null; done
+          [ "$(status 2001:db8:0:1:ffff::2)" = 429 ]
+          [ "$(status 2001:db8:0:2::1)" = 200 ]
+          docker rm -f nginx
       - name: Check that a database owned by another user is reported
         run: |
           docker compose down

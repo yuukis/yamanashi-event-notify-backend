@@ -25,7 +25,9 @@ sudo docker-compose up -d
 sudo docker-compose logs --tail 50
 ```
 
-Nginx が別のサーバーや別のコンテナで動いている場合、`127.0.0.1` には接続できません。`.env` の `BIND_ADDRESS` に、Nginx から接続できるアドレスを指定してください。
+Nginx が別のサーバーや別のコンテナで動いている場合、`127.0.0.1` には接続できません。`.env` の `BIND_ADDRESS` に、Nginx から接続できる**プライベートアドレス**を指定してください。
+
+**グローバル IP アドレスや `0.0.0.0` は指定しないでください。** Docker が公開したポートは `ufw` の設定をすり抜けることがあり、HTTPS もレート制限もない API がインターネットに公開されるおそれがあります。やむを得ず使う場合は、VPS 事業者側のファイアウォールで、Nginx のサーバーからの接続だけを許可してください。
 
 ## 新しいサーバーに構築する
 
@@ -129,7 +131,8 @@ API の URL と VAPID 鍵が変わらなければ、利用者の再登録は不�
 
 ```bash
 sudo docker exec yamanashi-event-notify-backend python -c "
-import sqlite3, time
+import os, sqlite3, time
+os.umask(0o077)
 dst = time.strftime('/app/instance/backup-%Y%m%d-%H%M%S.db')
 s = sqlite3.connect('file:/app/instance/subscriptions.db?mode=ro', uri=True)
 d = sqlite3.connect(dst)
@@ -137,7 +140,7 @@ s.backup(d)
 print(dst, d.execute('select count(*) from subscription').fetchone()[0])"
 ```
 
-`instance/` に作成されるので、別の場所にもコピーしてください。
+`instance/` に、所有者だけが読める権限で作成されます。別の場所にもコピーし、コピー先でも `chmod 600` でほかのユーザーから読めないようにしてください。DB には購読者の宛先と鍵が入っています。
 
 ## 更新
 

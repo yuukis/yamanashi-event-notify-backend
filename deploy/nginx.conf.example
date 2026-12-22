@@ -1,7 +1,14 @@
 # Copy to /etc/nginx/sites-available/ and replace notify.example.com.
 # Then run certbot --nginx, which adds the HTTPS settings to this file.
 
-limit_req_zone $binary_remote_addr zone=notify_api:10m rate=30r/m;
+# One IPv6 user usually controls a whole /64, so count it as one client: keep
+# the first 8 of the 16 address bytes. IPv4 addresses (4 bytes) are used as is.
+map $binary_remote_addr $rate_limit_key {
+    default $binary_remote_addr;
+    "~(?s)^(?<ipv6_prefix>.{8}).{8}$" $ipv6_prefix;
+}
+
+limit_req_zone $rate_limit_key zone=notify_api:10m rate=30r/m;
 
 server {
     listen 80;
