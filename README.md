@@ -82,6 +82,8 @@ pip-audit -r requirements.txt --no-deps --disable-pip
 
 Then rebuild the image.
 
+Dependabot also opens pull requests for weekly updates and for known vulnerabilities (see `.github/dependabot.yml`). Merging one does not update a running server; rebuild the image to apply it.
+
 ## API Endpoints
 ### Subscribe
 ```
