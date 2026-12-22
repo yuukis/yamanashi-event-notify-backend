@@ -29,7 +29,7 @@ cd yamanashi-event-notify-backend
 ### 2. Generate VAPID keys
 
 ```bash
-pip install ecdsa
+pip install -r requirements.txt
 python vapid_helper.py
 ```
 
@@ -69,6 +69,18 @@ Or run locally:
 pip install -r requirements.txt
 python main.py
 ```
+
+## Updating Dependencies
+
+`requirements.txt` pins every package and is generated from `requirements.in`. To update to the latest versions and check them for known vulnerabilities:
+
+```bash
+pip install uv pip-audit
+uv pip compile requirements.in --universal --python-version 3.11 --upgrade -o requirements.txt
+pip-audit -r requirements.txt --no-deps --disable-pip
+```
+
+Then rebuild the image.
 
 ## API Endpoints
 ### Subscribe

@@ -1,0 +1,10 @@
+# Direct dependencies. After editing, regenerate requirements.txt (see README).
+APScheduler
+cryptography
+Flask
+Flask-Cors
+Flask-SQLAlchemy
+python-dotenv
+pywebpush
+requests
+SQLAlchemy
