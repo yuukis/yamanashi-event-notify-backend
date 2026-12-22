@@ -153,7 +153,11 @@ systemctl list-timers yamanashi-event-notify-backup.timer
 ### 注意
 
 - **失敗しても通知は届きません。** 月に 1 回の再ビルドのときに、`systemctl --failed` に表示されないことと、最新のバックアップの日付を確認してください
-- **購読が急に減ると、失敗として記録します。** ファイル名の末尾（`-n123`）が購読の件数です。残っているバックアップの最大件数の半分未満になると、古いバックアップの削除を止めます。DB が失われていないか確認し、減った理由に問題がなければ、件数の多い古いバックアップを手動で削除すると元に戻ります
+- **購読が急に減ると、失敗として記録します。** ファイル名の末尾（`-n123`）が購読の件数です。残っているバックアップの最大件数の半分未満になると、`SUBSCRIPTIONS_DROPPED` というファイルに記録し、古いバックアップの削除を止めます。その後に件数が増えても、このファイルがある間は毎日失敗になります。DB が失われていないか確認し、必要なら復元してから、次のコマンドで再開してください。14 日より古いバックアップは、次の実行で削除されます
+
+  ```bash
+  rm /var/lib/yamanashi-event-notify-backup/SUBSCRIPTIONS_DROPPED
+  ```
 - **対象は `instance/subscriptions.db` だけです。** `.env` の `DATABASE_URI` で別の DB を指定していると、バックアップも復元もエラーで止まります
 - **バックアップは同じサーバーにあります。** サーバーごと失われる場合に備え、ときどき別の場所にもコピーしてください。そのとき、`.env` と同じ場所には置かないでください
 
@@ -172,6 +176,16 @@ deploy/restore.sh /var/lib/yamanashi-event-notify-backup/<ファイル名>
 - 同じ通知が再送されないよう、確認済みイベントの記録は消去します。復元の前後に追加されたイベントは通知されないことがあります
 - 元の DB は `instance/subscriptions.db.before-restore-<日時>` に残ります。動作を確認したら削除してください（同じ名前の `-journal` があれば、それも削除します）
 - 別の Compose プロジェクト名で起動している場合は中止します。`COMPOSE_PROJECT_NAME=<プロジェクト名> deploy/restore.sh ...` のように、起動時と同じ名前を指定してください
+- `The app could not be stopped` と表示されたら、アプリを止められなかったため、元の DB に戻していません。Docker の状態を確認し、次のコマンドで戻してください。`docker compose stop` が成功するまで、ファイルを動かさないでください
+
+  ```bash
+  docker compose stop
+  rm -f instance/subscriptions.db instance/subscriptions.db-journal
+  mv instance/subscriptions.db.before-restore-<日時> instance/subscriptions.db
+  # 同じ日時の -journal があるときだけ実行します
+  mv instance/subscriptions.db.before-restore-<日時>-journal instance/subscriptions.db-journal
+  docker compose up -d
+  ```
 - `has an unfinished transaction` と表示されたら、そのファイルには書き込み途中の変更が残っています。次のコマンドで変更を取り消し、`-journal` が消えたことを確認してから、もう一度実行してください
 
   ```bash

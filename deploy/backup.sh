@@ -51,9 +51,17 @@ if [ -z "$count" ] || [ "$(head -c 15 "$partial")" != "SQLite format 3" ]; then
 fi
 
 # The number of subscriptions is part of the name (-n123), so that a sudden
-# loss can be noticed by comparing with every backup that is still kept.
+# loss can be noticed by comparing with every backup that is still kept. A drop
+# is remembered in $dropped until an administrator deletes that file: otherwise
+# new subscriptions would hide the loss, and the good backups would expire.
+dropped="$directory/SUBSCRIPTIONS_DROPPED"
+# Backups older than this file are not compared, since their drop was reported.
+compare_from="$directory/.compare-from"
 most=0
 for old in "$directory"/subscriptions-*-n*.db; do
+    if [ "$compare_from" -nt "$old" ]; then
+        continue
+    fi
     number=${old##*-n}
     number=${number%.db}
     if [[ $number =~ ^[0-9]+$ ]] && [ "$number" -gt "$most" ]; then
@@ -61,12 +69,20 @@ for old in "$directory"/subscriptions-*-n*.db; do
     fi
 done
 
+if [ $((count * 2)) -lt "$most" ]; then
+    echo "$(date '+%F %T'): subscriptions dropped from $most to $count" >> "$dropped"
+fi
+if [ -e "$dropped" ]; then
+    touch -r "$partial" "$compare_from"
+fi
+
 file="$directory/subscriptions-$(date +%Y%m%d-%H%M%S)-n$count.db"
 mv "$partial" "$file"
 echo "Created $file"
 
-if [ $((count * 2)) -lt "$most" ]; then
-    echo "Subscriptions dropped from $most to $count. Old backups are kept." >&2
+if [ -e "$dropped" ]; then
+    cat "$dropped" >&2
+    echo "Old backups are kept until $dropped is deleted." >&2
     exit 1
 fi
 

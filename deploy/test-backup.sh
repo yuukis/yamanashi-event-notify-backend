@@ -95,6 +95,15 @@ for _ in 1 2; do
     [ -e $backups/subscriptions-old-n3.db ] || fail "good backup was removed"
     sleep 1
 done
+add new1
+add new2
+if systemctl start $unit.service; then fail "new subscriptions hid the loss"; fi
+[ -e $backups/subscriptions-old-n3.db ] || fail "good backup was removed"
+sleep 1
+rm $backups/SUBSCRIPTIONS_DROPPED
+systemctl start $unit.service || fail "backup after the loss was handled"
+[ ! -e $backups/subscriptions-old-n3.db ] || fail "old backup was kept"
+sql "DELETE FROM subscription"
 
 step "Put the original database back if the app does not start"
 add original
@@ -123,6 +132,31 @@ if os.waitpid(pid, 0)[1] == 0:
     sys.exit("restore should have been interrupted")
 PYTHON
 [ -z "$(find instance -name '*before-restore*')" ] || fail "database was not put back"
+sleep 3
+expect original "SELECT endpoint FROM subscription"
+
+step "Refuse to run twice at the same time"
+if flock . deploy/restore.sh "$backup" 2> /tmp/log; then fail "restored"; fi
+grep 'Another restore is running' /tmp/log || fail "reason not reported"
+expect original "SELECT endpoint FROM subscription"
+
+step "Leave the files alone if the app cannot be stopped"
+mkdir /tmp/bin
+cat > /tmp/bin/docker <<SCRIPT
+#!/bin/bash
+if [[ "\$*" =~ ^compose\ (stop|exec) ]] && compgen -G 'instance/*before-restore*'; then
+    exit 1
+fi
+exec $(command -v docker) "\$@"
+SCRIPT
+chmod +x /tmp/bin/docker
+if PATH="/tmp/bin:$PATH" deploy/restore.sh "$backup"; then fail "restored"; fi
+expect "one two three" "SELECT endpoint FROM subscription ORDER BY id"
+# Put it back as described in docs/deployment.ja.md.
+docker compose stop
+rm -f instance/subscriptions.db instance/subscriptions.db-journal
+mv instance/subscriptions.db.before-restore-* instance/subscriptions.db
+docker compose up -d
 sleep 3
 expect original "SELECT endpoint FROM subscription"
 

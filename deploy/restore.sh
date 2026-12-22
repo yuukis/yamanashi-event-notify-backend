@@ -16,6 +16,13 @@ backup=$(realpath "$1")
 cd "$(dirname "$(realpath "$0")")/.."
 
 container=yamanashi-event-notify-backend
+# Two restores at the same time would undo each other. The lock is on this directory.
+exec 9< .
+if ! flock -n 9; then
+    echo "Another restore is running" >&2
+    exit 1
+fi
+
 database=instance/subscriptions.db
 saved="$database.before-restore-$(date +%Y%m%d-%H%M%S)"
 prepared=$(mktemp)
@@ -34,6 +41,13 @@ wait_until_ready() {
     return 1
 }
 
+stop_app() {
+    local running
+    docker compose stop || return 1
+    running=$(docker ps -q --filter "name=^$container\$") || return 1
+    [ -z "$running" ]
+}
+
 finish() {
     status=$?
     # Putting the database back must not stop halfway, even if the terminal is gone.
@@ -43,7 +57,15 @@ finish() {
     if [ "$replacing" = yes ]; then
         echo "Restoring failed. Putting the original database back." >&2 \
             || exec > /dev/null 2>&1
-        docker compose stop
+        if ! stop_app; then
+            # Moving the files of a running app would damage the database.
+            echo "The app could not be stopped, so no files were moved back." >&2
+            if [ -e "$saved" ]; then
+                echo "The original database is in $saved." >&2
+                echo "See docs/deployment.ja.md to put it back." >&2
+            fi
+            exit 1
+        fi
         # A leftover journal must never be applied to the other database.
         if [ "$installed" = yes ]; then
             rm -f "$database" "$database-journal"
@@ -120,7 +142,7 @@ if [ "$(head -c 15 "$prepared")" != "SQLite format 3" ]; then
 fi
 
 replacing=yes
-docker compose stop
+stop_app
 # An unfinished transaction belongs to the old database, so keep them together.
 # It can also be there without the database, and must not be applied to the backup.
 if [ -e "$database-journal" ]; then
