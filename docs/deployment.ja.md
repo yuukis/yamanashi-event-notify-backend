@@ -125,9 +125,54 @@ API の URL と VAPID 鍵が変わらなければ、利用者の再登録は不�
 - 旧サーバーの `.env`、DB、バックアップ、Docker イメージを削除する。以前のイメージには `.env` や DB が含まれている可能性がある
 - DNS の TTL を元に戻す
 
+## 自動バックアップ
+
+毎日 4 時 15 分に DB をバックアップし、14 日より古いものを削除します。保存先は、root だけが読める `/var/lib/yamanashi-event-notify-backup/` です。
+
+### 設定
+
+root のシェルで、`/opt/yamanashi-event-notify-backend` から実行します。
+
+```bash
+cp deploy/yamanashi-event-notify-backup.service deploy/yamanashi-event-notify-backup.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable --now yamanashi-event-notify-backup.timer
+```
+
+すぐに 1 回実行して、結果を確認します。
+
+```bash
+systemctl start yamanashi-event-notify-backup.service
+journalctl -u yamanashi-event-notify-backup.service -n 20 --no-pager
+ls -l /var/lib/yamanashi-event-notify-backup/
+systemctl list-timers yamanashi-event-notify-backup.timer
+```
+
+`Subscriptions: 件数` と `Created ...` が表示されれば成功です。`git pull` で `.service` や `.timer` が変わったときは、`cp` と `daemon-reload` をもう一度実行してください。
+
+### 注意
+
+- **失敗しても通知は届きません。** 月に 1 回の再ビルドのときに、`ls` で最新のバックアップの日付を確認してください
+- **バックアップは同じサーバーにあります。** サーバーごと失われる場合に備え、ときどき別の場所にもコピーしてください。そのとき、`.env` と同じ場所には置かないでください
+
+### 復元
+
+バックアップより後の登録と解除は失われます。`<日時>` は実際のファイル名に置き換えてください。
+
+```bash
+docker compose stop
+mv instance/subscriptions.db instance/subscriptions.db.before-restore
+rm -f instance/subscriptions.db-journal
+install -m 600 -o 10001 -g 10001 /var/lib/yamanashi-event-notify-backup/subscriptions-<日時>.db instance/subscriptions.db
+docker compose start
+docker compose logs --tail 20
+```
+
+動作を確認したら、`instance/subscriptions.db.before-restore` を削除します。
+
 ## バックアップ
 
-稼働中でも安全にコピーできます。
+更新や移行の前に、手動でバックアップする手順です。稼働中でも安全にコピーできます。
 
 ```bash
 sudo docker exec yamanashi-event-notify-backend python -c "

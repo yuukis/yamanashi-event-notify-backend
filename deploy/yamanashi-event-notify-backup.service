@@ -1,0 +1,20 @@
+[Unit]
+Description=Back up the Yamanashi event notification database
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/yamanashi-event-notify-backend/deploy/backup.sh
+Environment=KEEP_DAYS=14
+TimeoutStartSec=5min
+
+# Backups are stored in /var/lib/yamanashi-event-notify-backup.
+StateDirectory=yamanashi-event-notify-backup
+StateDirectoryMode=0700
+UMask=0077
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
