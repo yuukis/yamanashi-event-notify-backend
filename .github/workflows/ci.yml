@@ -85,6 +85,10 @@ jobs:
           [ "$(status 2001:db8:0:1:ffff::2)" = 429 ]
           [ "$(status 2001:db8:0:2::1)" = 200 ]
           docker rm -f nginx
+      - name: Check the automatic backup and restoring from it
+        run: |
+          shellcheck deploy/*.sh
+          sudo deploy/test-backup.sh --ci
       - name: Check that a database owned by another user is reported
         run: |
           docker compose down

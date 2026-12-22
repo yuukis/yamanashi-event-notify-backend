@@ -39,8 +39,9 @@ def test_default_database_when_uri_is_not_set(tmp_path, value):
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root can write anywhere")
-@pytest.mark.parametrize("target", ["file", "directory"])
-def test_refuses_to_start_with_read_only_database(tmp_path, target):
+@pytest.mark.parametrize("target, mode", [
+    ("file", 0o444), ("file", 0o000), ("directory", 0o555), ("directory", 0o000)])
+def test_refuses_to_start_with_inaccessible_database(tmp_path, target, mode):
     data = tmp_path / "data"
     data.mkdir()
     env = {**os.environ, "DATABASE_URI": f"sqlite:///{data / 'test.db'}"}
@@ -48,7 +49,7 @@ def test_refuses_to_start_with_read_only_database(tmp_path, target):
     subprocess.run(command, cwd=ROOT, env=env, check=True,
                    capture_output=True, timeout=30)
     path = data / "test.db" if target == "file" else data
-    path.chmod(0o444 if target == "file" else 0o555)
+    path.chmod(mode)
     try:
         result = subprocess.run(command, cwd=ROOT, env=env,
                                 capture_output=True, text=True, timeout=30)

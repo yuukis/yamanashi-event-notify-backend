@@ -1,0 +1,10 @@
+[Unit]
+Description=Back up the Yamanashi event notification database every day
+
+[Timer]
+OnCalendar=*-*-* 04:15:00
+# Run after startup if the server was off at the scheduled time.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
