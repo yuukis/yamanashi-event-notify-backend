@@ -87,43 +87,8 @@ jobs:
           docker rm -f nginx
       - name: Check the automatic backup and restoring from it
         run: |
-          shellcheck deploy/backup.sh
-          unit=yamanashi-event-notify-backup
-          backups=/var/lib/$unit
-          sudo install -D deploy/backup.sh /opt/yamanashi-event-notify-backend/deploy/backup.sh
-          sudo cp deploy/$unit.service deploy/$unit.timer /etc/systemd/system/
-          sudo systemctl daemon-reload
-          sudo systemctl enable --now $unit.timer
-          systemctl is-active $unit.timer
-
-          sql() {
-            docker compose exec -T backend python -c "import sqlite3, sys; c = sqlite3.connect('instance/subscriptions.db'); print(c.execute(sys.argv[1]).fetchall()); c.commit()" "$1"
-          }
-          sql "INSERT INTO subscription (endpoint, p256dh, auth) VALUES ('test', 'a', 'b')"
-
-          # An old backup is removed, but a recent one is kept.
-          sudo install -d -m 700 $backups
-          sudo touch -d '20 days ago' $backups/subscriptions-old.db
-          sudo touch -d '5 days ago' $backups/subscriptions-recent.db
-          sudo systemctl start $unit.service || { sudo journalctl -u $unit.service --no-pager; exit 1; }
-          sudo journalctl -u $unit.service --no-pager | grep 'Subscriptions: 1'
-          sudo test ! -e $backups/subscriptions-old.db
-          sudo test -e $backups/subscriptions-recent.db
-          backup=$(sudo find $backups -name 'subscriptions-2*.db')
-          [ "$(sudo stat -c '%a %U' "$backup")" = '600 root' ]
-          [ "$(sudo stat -c '%a %U' $backups)" = '700 root' ]
-
-          sql "DELETE FROM subscription"
-          docker compose stop
-          sudo install -m 600 -o 10001 -g 10001 "$backup" instance/subscriptions.db
-
-          # With the app stopped the backup fails and leaves nothing behind.
-          before=$(sudo ls $backups)
-          ! sudo systemctl start $unit.service || exit 1
-          [ "$(sudo ls $backups)" = "$before" ]
-
-          docker compose start
-          sql "SELECT endpoint FROM subscription" | grep "'test'"
+          shellcheck deploy/*.sh
+          sudo deploy/test-backup.sh --ci
       - name: Check that a database owned by another user is reported
         run: |
           docker compose down

@@ -8,13 +8,13 @@ container=${CONTAINER:-yamanashi-event-notify-backend}
 keep_days=${KEEP_DAYS:-14}
 directory=${STATE_DIRECTORY:?}
 
-file="$directory/subscriptions-$(date +%Y%m%d-%H%M%S).db"
-partial="$file.partial"
-trap 'rm -f "$partial"' EXIT
+partial="$directory/backup.partial"
+log=$(mktemp)
+trap 'rm -f "$partial" "$log"' EXIT
 
 # The copy is streamed out instead of being written to instance/, so root never
 # has to open files in a directory that the container controls.
-docker exec -i "$container" python - > "$partial" <<'PYTHON'
+if ! docker exec -i "$container" python - > "$partial" 2> "$log" <<'PYTHON'
 import os
 import shutil
 import sqlite3
@@ -35,14 +35,38 @@ with tempfile.TemporaryDirectory() as directory:
         shutil.copyfileobj(f, sys.stdout.buffer)
 print(f"Subscriptions: {count}", file=sys.stderr)
 PYTHON
+then
+    cat "$log" >&2
+    exit 1
+fi
+cat "$log" >&2
+count=$(sed -n 's/^Subscriptions: \([0-9]\{1,9\}\)$/\1/p' "$log")
 
-if [ "$(head -c 15 "$partial")" != "SQLite format 3" ]; then
+if [ -z "$count" ] || [ "$(head -c 15 "$partial")" != "SQLite format 3" ]; then
     echo "The backup is not a SQLite database" >&2
     exit 1
 fi
+
+# The number of subscriptions is part of the name (-n123), so that a sudden
+# loss can be noticed by comparing with every backup that is still kept.
+most=0
+for old in "$directory"/subscriptions-*-n*.db; do
+    number=${old##*-n}
+    number=${number%.db}
+    if [[ $number =~ ^[0-9]+$ ]] && [ "$number" -gt "$most" ]; then
+        most=$number
+    fi
+done
+
+file="$directory/subscriptions-$(date +%Y%m%d-%H%M%S)-n$count.db"
 mv "$partial" "$file"
 echo "Created $file"
 
-# Reached only after a successful backup, so failures never use up old copies.
+if [ $((count * 2)) -lt "$most" ]; then
+    echo "Subscriptions dropped from $most to $count. Old backups are kept." >&2
+    exit 1
+fi
+
+# Reached only if all is well, so failures never use up good old backups.
 find "$directory" -maxdepth 1 -type f -name 'subscriptions-*.db' \
     -mtime "+$keep_days" -print -delete
