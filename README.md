@@ -70,6 +70,15 @@ pip install -r requirements.txt
 python main.py
 ```
 
+## Running Tests
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+The tests use a temporary database and never contact real push services.
+
 ## Updating Dependencies
 
 `requirements.txt` pins every package and is generated from `requirements.in`. To update to the latest versions and check them for known vulnerabilities:

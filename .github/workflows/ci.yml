@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest supported version and the one used in the Docker image.
+        python-version: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - run: pip check
+      - run: python -m pytest
+
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Create dummy local files that must stay out of the image
+        run: |
+          mkdir -p instance
+          touch instance/subscriptions.db
+          printf 'VAPID_PRIVATE_KEY=dummy\nVAPID_EMAIL=test@example.com\nCROSS_ORIGIN=https://example.com\n' > .env
+      - run: docker build --pull -t app .
+      - name: Check that secrets and data are not in the image
+        run: docker run --rm app sh -c '[ ! -e .env ] && [ ! -e .git ] && [ ! -e instance ]'
+      - name: Start the app and call it
+        run: |
+          docker run -d --name app --env-file .env -p 5000:5000 app
+          curl --fail --silent --show-error --retry 15 --retry-delay 1 --retry-all-errors http://localhost:5000/
+      - name: Show logs
+        if: always()
+        run: docker logs app
