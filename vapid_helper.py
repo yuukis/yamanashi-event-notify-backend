@@ -1,14 +1,20 @@
 import base64
-import ecdsa
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 
 
 def generate_vapid_keypair():
-    pk = ecdsa.SigningKey.generate(curve=ecdsa.NIST256p)
-    vk = pk.get_verifying_key()
+    private_key = ec.generate_private_key(ec.SECP256R1())
+    private_bytes = private_key.private_numbers().private_value.to_bytes(32, "big")
+    public_bytes = private_key.public_key().public_bytes(
+        serialization.Encoding.X962,
+        serialization.PublicFormat.UncompressedPoint
+    )
 
     return {
-        'private_key': base64.urlsafe_b64encode(pk.to_string()).strip(b"="),
-        'public_key': base64.urlsafe_b64encode(b"\x04" + vk.to_string()).strip(b"=")
+        'private_key': base64.urlsafe_b64encode(private_bytes).strip(b"="),
+        'public_key': base64.urlsafe_b64encode(public_bytes).strip(b"=")
     }
 
 
