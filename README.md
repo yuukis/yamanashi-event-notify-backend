@@ -80,9 +80,18 @@ uv pip compile requirements.in --universal --python-version 3.11 --upgrade -o re
 pip-audit -r requirements.txt --no-deps --disable-pip
 ```
 
-Then rebuild the image.
+Then rebuild the image as described below.
 
 Dependabot also opens pull requests for weekly updates and for known vulnerabilities (see `.github/dependabot.yml`). Merging one does not update a running server; rebuild the image to apply it.
+
+### Rebuilding the image
+
+Dependabot does not cover the Python base image. Use `--pull` to get its latest security fixes; without it, Docker may reuse an old local copy. Run this about once a month, even if the code has not changed:
+
+```bash
+docker-compose build --pull
+docker-compose up -d
+```
 
 ## API Endpoints
 ### Subscribe
