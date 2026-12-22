@@ -57,7 +57,8 @@ ENDPOINT_PATTERN = re.compile(r"https://([a-z0-9.-]+)(?::443)?(/[^\s\\#]*)",
 
 
 app = Flask(__name__)
-app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///subscriptions.db'
+app.config['SQLALCHEMY_DATABASE_URI'] = (
+    os.environ.get('DATABASE_URI') or 'sqlite:///subscriptions.db')
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024
 
