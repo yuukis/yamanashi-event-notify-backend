@@ -154,6 +154,7 @@ systemctl list-timers yamanashi-event-notify-backup.timer
 
 - **失敗しても通知は届きません。** 月に 1 回の再ビルドのときに、`systemctl --failed` に表示されないことと、最新のバックアップの日付を確認してください
 - **購読が急に減ると、失敗として記録します。** ファイル名の末尾（`-n123`）が購読の件数です。残っているバックアップの最大件数の半分未満になると、古いバックアップの削除を止めます。DB が失われていないか確認し、減った理由に問題がなければ、件数の多い古いバックアップを手動で削除すると元に戻ります
+- **対象は `instance/subscriptions.db` だけです。** `.env` の `DATABASE_URI` で別の DB を指定していると、バックアップも復元もエラーで止まります
 - **バックアップは同じサーバーにあります。** サーバーごと失われる場合に備え、ときどき別の場所にもコピーしてください。そのとき、`.env` と同じ場所には置かないでください
 
 ### 復元
@@ -169,7 +170,13 @@ deploy/restore.sh /var/lib/yamanashi-event-notify-backup/<ファイル名>
 
 - バックアップより後の登録と解除は失われます
 - 同じ通知が再送されないよう、確認済みイベントの記録は消去します。復元の前後に追加されたイベントは通知されないことがあります
-- 元の DB は `instance/subscriptions.db.before-restore-<日時>` に残ります。動作を確認したら削除してください
+- 元の DB は `instance/subscriptions.db.before-restore-<日時>` に残ります。動作を確認したら削除してください（同じ名前の `-journal` があれば、それも削除します）
+- 別の Compose プロジェクト名で起動している場合は中止します。`COMPOSE_PROJECT_NAME=<プロジェクト名> deploy/restore.sh ...` のように、起動時と同じ名前を指定してください
+- `has an unfinished transaction` と表示されたら、そのファイルには書き込み途中の変更が残っています。次のコマンドで変更を取り消し、`-journal` が消えたことを確認してから、もう一度実行してください
+
+  ```bash
+  python3 -c "import sqlite3, sys; print(sqlite3.connect(sys.argv[1]).execute('PRAGMA integrity_check').fetchone()[0])" <ファイル名>
+  ```
 
 ## バックアップ
 

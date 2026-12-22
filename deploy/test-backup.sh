@@ -52,7 +52,40 @@ for file in /tmp/missing.db /tmp/garbage.db /tmp/truncated.db /tmp/empty.db; do
     if deploy/restore.sh "$file"; then fail "restored $file"; fi
     expect 3 "$count"
 done
+
+step "Refuse a backup with an unfinished transaction"
+# Leaves changes in hot.db that SQLite undoes with hot.db-journal.
+cp "$backup" /tmp/hot.db
+python3 - <<'PYTHON'
+import os
+import sqlite3
+db = sqlite3.connect("/tmp/hot.db")
+db.execute("PRAGMA cache_size = 1")
+db.execute("UPDATE subscription SET endpoint = 'unfinished' || id")
+db.executemany("INSERT INTO subscription (endpoint, p256dh, auth) VALUES (?, 'a', 'b')",
+               [(f"{i}" * 100,) for i in range(1000)])
+os._exit(0)
+PYTHON
+[ -s /tmp/hot.db-journal ] || fail "no journal to test with"
+if deploy/restore.sh /tmp/hot.db; then fail "restored an unfinished transaction"; fi
+expect 3 "$count"
+
+step "Refuse to replace the database of another Compose project"
+if COMPOSE_PROJECT_NAME=other deploy/restore.sh "$backup"; then fail "restored"; fi
+expect 3 "$count"
 [ -z "$(find instance -name '*before-restore*')" ] || fail "database was moved"
+
+step "Refuse to work on the wrong database"
+cp .env /tmp/env
+echo 'DATABASE_URI=sqlite:////tmp/other.db' >> .env
+docker compose up -d
+if systemctl start $unit.service; then fail "backed up the wrong database"; fi
+journalctl -u $unit.service -n 10 | grep 'DATABASE_URI is set' || fail "reason not reported"
+if deploy/restore.sh "$backup"; then fail "restored the wrong database"; fi
+[ -z "$(find instance -name '*before-restore*')" ] || fail "database was moved"
+cp /tmp/env .env
+docker compose up -d
+sleep 3
 
 step "Keep old backups when subscriptions disappear"
 sql "DELETE FROM subscription"
@@ -65,11 +98,31 @@ done
 
 step "Put the original database back if the app does not start"
 add original
-cp .env /tmp/env
 sed -i 's/^VAPID_EMAIL=.*/VAPID_EMAIL=/' .env
 if deploy/restore.sh "$backup"; then fail "restore should have failed"; fi
 cp /tmp/env .env
 docker compose up -d
+sleep 3
+expect original "SELECT endpoint FROM subscription"
+
+step "Put the original database back if the connection is lost"
+python3 - "$backup" <<'PYTHON'
+import glob
+import os
+import pty
+import select
+import sys
+pid, terminal = pty.fork()
+if pid == 0:
+    os.execv("deploy/restore.sh", ["deploy/restore.sh", sys.argv[1]])
+while not glob.glob("instance/*before-restore*"):
+    if select.select([terminal], [], [], 0.05)[0]:
+        os.read(terminal, 1024)
+os.close(terminal)
+if os.waitpid(pid, 0)[1] == 0:
+    sys.exit("restore should have been interrupted")
+PYTHON
+[ -z "$(find instance -name '*before-restore*')" ] || fail "database was not put back"
 sleep 3
 expect original "SELECT endpoint FROM subscription"
 
@@ -78,6 +131,24 @@ deploy/restore.sh "$backup"
 expect "one two three" "SELECT endpoint FROM subscription ORDER BY id"
 expect 0 "SELECT count(*) FROM event_state"
 [ "$(find instance -name '*before-restore*' | wc -l)" = 1 ] || fail "previous database not kept"
+
+step "Restore when only the journal is left"
+docker compose stop
+rm instance/subscriptions.db
+cp /tmp/hot.db-journal instance/subscriptions.db-journal
+deploy/restore.sh "$backup"
+expect "one two three" "SELECT endpoint FROM subscription ORDER BY id"
+expect ok "PRAGMA integrity_check"
+
+step "Restore when the whole directory is missing or was created by root"
+for create in true "mkdir instance"; do
+    docker compose down
+    rm -r instance
+    $create
+    deploy/restore.sh "$backup"
+    [ "$(stat -c %u instance)" = 10001 ] || fail "directory owner"
+    expect 3 "$count"
+done
 
 step "Fail cleanly while the app is stopped"
 docker compose stop

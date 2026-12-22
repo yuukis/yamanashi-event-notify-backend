@@ -15,6 +15,7 @@ fi
 backup=$(realpath "$1")
 cd "$(dirname "$(realpath "$0")")/.."
 
+container=yamanashi-event-notify-backend
 database=instance/subscriptions.db
 saved="$database.before-restore-$(date +%Y%m%d-%H%M%S)"
 prepared=$(mktemp)
@@ -35,10 +36,14 @@ wait_until_ready() {
 
 finish() {
     status=$?
+    # Putting the database back must not stop halfway, even if the terminal is gone.
+    set +e
+    trap '' HUP INT TERM PIPE
     rm -f "$prepared"
     if [ "$replacing" = yes ]; then
-        echo "Restoring failed. Putting the original database back." >&2
-        docker compose stop || true
+        echo "Restoring failed. Putting the original database back." >&2 \
+            || exec > /dev/null 2>&1
+        docker compose stop
         # A leftover journal must never be applied to the other database.
         if [ "$installed" = yes ]; then
             rm -f "$database" "$database-journal"
@@ -49,11 +54,33 @@ finish() {
         if [ -e "$saved-journal" ]; then
             mv "$saved-journal" "$database-journal"
         fi
-        docker compose up -d --no-build || true
+        docker compose up -d --no-build
     fi
     exit "$status"
 }
 trap finish EXIT
+trap 'exit 1' HUP INT TERM
+
+if [ -e "$backup-journal" ]; then
+    echo "$backup has an unfinished transaction ($backup-journal)." >&2
+    echo "See docs/deployment.ja.md to finish it first, or use another backup." >&2
+    exit 1
+fi
+
+# "docker compose stop" ignores containers of other projects without an error, and
+# replacing the database of a running app would damage it.
+existing=$(docker ps -aq --no-trunc --filter "name=^$container\$")
+if [ -n "$existing" ] && [[ "$(docker compose ps -aq backend)" != *"$existing"* ]]; then
+    echo "$container belongs to another Compose project." >&2
+    echo "Set COMPOSE_PROJECT_NAME to the project name it was started with." >&2
+    exit 1
+fi
+
+# Docker would create a missing directory as root, which the app cannot use.
+if [ ! -d instance ]; then
+    mkdir -m 700 instance
+fi
+chown 10001:10001 instance
 
 # Check the backup in a throwaway container before touching anything. Seen
 # events are cleared, because restoring an old list would send notifications for
@@ -64,6 +91,9 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+
+if os.environ.get("DATABASE_URI") not in (None, "", "sqlite:///subscriptions.db"):
+    sys.exit("DATABASE_URI is set, but only instance/subscriptions.db is supported")
 
 with tempfile.TemporaryDirectory() as directory:
     path = os.path.join(directory, "restore.db")
@@ -91,11 +121,12 @@ fi
 
 replacing=yes
 docker compose stop
+# An unfinished transaction belongs to the old database, so keep them together.
+# It can also be there without the database, and must not be applied to the backup.
+if [ -e "$database-journal" ]; then
+    mv "$database-journal" "$saved-journal"
+fi
 if [ -e "$database" ]; then
-    # An unfinished transaction belongs to the old database, so keep them together.
-    if [ -e "$database-journal" ]; then
-        mv "$database-journal" "$saved-journal"
-    fi
     mv "$database" "$saved"
 fi
 installed=yes

@@ -21,6 +21,9 @@ import sqlite3
 import sys
 import tempfile
 
+if os.environ.get("DATABASE_URI") not in (None, "", "sqlite:///subscriptions.db"):
+    sys.exit("DATABASE_URI is set, but only instance/subscriptions.db is supported")
+
 with tempfile.TemporaryDirectory() as directory:
     path = os.path.join(directory, "backup.db")
     source = sqlite3.connect("file:/app/instance/subscriptions.db?mode=ro", uri=True)
