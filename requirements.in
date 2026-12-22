@@ -4,6 +4,7 @@ cryptography
 Flask
 Flask-Cors
 Flask-SQLAlchemy
+gunicorn
 python-dotenv
 pywebpush
 requests

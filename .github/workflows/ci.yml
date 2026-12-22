@@ -43,18 +43,58 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Check the example Nginx configuration
+        run: >
+          docker run --rm
+          -v "$PWD/deploy/nginx.conf.example:/etc/nginx/conf.d/default.conf:ro"
+          nginx:stable nginx -t
       - name: Create dummy local files that must stay out of the image
         run: |
           mkdir -p instance
           touch instance/subscriptions.db
           printf 'VAPID_PRIVATE_KEY=dummy\nVAPID_EMAIL=test@example.com\nCROSS_ORIGIN=https://example.com\n' > .env
-      - run: docker build --pull -t app .
+      - run: docker compose build --pull
+      - run: docker build -t app .
       - name: Check that secrets and data are not in the image
-        run: docker run --rm app sh -c '[ ! -e .env ] && [ ! -e .git ] && [ ! -e instance ]'
+        run: docker run --rm app sh -c '[ ! -e .env ] && [ ! -e .git ] && [ ! -e instance/subscriptions.db ]'
       - name: Start the app and call it
         run: |
-          docker run -d --name app --env-file .env -p 5000:5000 app
-          curl --fail --silent --show-error --retry 15 --retry-delay 1 --retry-all-errors http://localhost:5000/
+          rm instance/subscriptions.db
+          sudo chown -R 10001:10001 instance
+          docker compose up -d
+          curl --fail --silent --show-error --retry 15 --retry-delay 1 --retry-all-errors http://127.0.0.1:5000/
+      - name: Check the container restrictions
+        run: |
+          [ "$(docker compose exec -T backend id -u)" = 10001 ]
+          docker compose exec -T backend sh -c '! touch main.py 2>/dev/null'
+          sudo test -s instance/subscriptions.db
+          [ "$(docker compose port backend 5000)" = 127.0.0.1:5000 ]
+      - name: Check that the rate limit covers a whole IPv6 /64
+        run: |
+          for a in 2001:db8:0:1::1 2001:db8:0:1:ffff::2 2001:db8:0:2::1; do
+            sudo ip -6 addr add "$a/128" dev lo
+          done
+          docker run -d --name nginx --network host \
+            -v "$PWD/deploy/nginx.conf.example:/etc/nginx/conf.d/default.conf:ro" nginx:stable
+          curl --fail --silent --retry 15 --retry-delay 1 --retry-all-errors http://127.0.0.1/
+          status() {
+            curl --silent --output /dev/null --write-out '%{http_code}' --interface "$1" 'http://[2001:db8:0:1::1]/'
+          }
+          [ "$(status 2001:db8:0:1::1)" = 200 ]
+          for i in $(seq 40); do status 2001:db8:0:1::1 > /dev/null; done
+          [ "$(status 2001:db8:0:1:ffff::2)" = 429 ]
+          [ "$(status 2001:db8:0:2::1)" = 200 ]
+          docker rm -f nginx
+      - name: Check that a database owned by another user is reported
+        run: |
+          docker compose down
+          sudo chown -R root:root instance
+          docker compose up -d
+          for i in $(seq 15); do
+            docker compose logs | grep -q 'Database is not writable' && exit 0
+            sleep 1
+          done
+          exit 1
       - name: Show logs
         if: always()
-        run: docker logs app
+        run: docker compose logs

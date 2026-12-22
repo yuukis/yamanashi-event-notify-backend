@@ -38,6 +38,26 @@ def test_default_database_when_uri_is_not_set(tmp_path, value):
     assert (tmp_path / "instance" / "subscriptions.db").exists()
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can write anywhere")
+@pytest.mark.parametrize("target", ["file", "directory"])
+def test_refuses_to_start_with_read_only_database(tmp_path, target):
+    data = tmp_path / "data"
+    data.mkdir()
+    env = {**os.environ, "DATABASE_URI": f"sqlite:///{data / 'test.db'}"}
+    command = [sys.executable, "-c", "import main"]
+    subprocess.run(command, cwd=ROOT, env=env, check=True,
+                   capture_output=True, timeout=30)
+    path = data / "test.db" if target == "file" else data
+    path.chmod(0o444 if target == "file" else 0o555)
+    try:
+        result = subprocess.run(command, cwd=ROOT, env=env,
+                                capture_output=True, text=True, timeout=30)
+    finally:
+        path.chmod(0o755)
+    assert result.returncode != 0
+    assert "Database is not writable" in result.stderr
+
+
 def test_generated_keys_work_with_py_vapid():
     for _ in range(100):
         keys = generate_vapid_keypair()
