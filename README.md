@@ -48,6 +48,21 @@ cp .env.sample .env
 docker-compose up --build
 ```
 
+The image contains neither `.env` nor the subscription database. If you use plain `docker run` instead of Compose, pass the environment and mount a volume for `/app/instance`; without the volume, all subscriptions are lost when the container is recreated:
+
+```bash
+docker build -t yamanashi-event-notify-backend .
+docker run -p 5000:5000 --env-file .env \
+  -v "$(pwd)/instance:/app/instance" yamanashi-event-notify-backend
+```
+
+If an existing container keeps its database only inside the container, copy it out before replacing it:
+
+```bash
+mkdir -p instance
+docker cp <container>:/app/instance/. ./instance
+```
+
 Or run locally:
 
 ```bash

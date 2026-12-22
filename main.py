@@ -26,8 +26,18 @@ VAPID_PRIVATE_KEY = os.environ.get("VAPID_PRIVATE_KEY")
 VAPID_EMAIL = os.environ.get("VAPID_EMAIL")
 CROSS_ORIGIN = os.environ.get("CROSS_ORIGIN")
 
+# Without these every push fails, so refuse to start instead of looking healthy.
+for name in ("VAPID_PRIVATE_KEY", "VAPID_EMAIL"):
+    if not os.environ.get(name):
+        raise SystemExit(f"Required environment variable is not set: {name}")
+if not CROSS_ORIGIN:
+    logging.warning("CROSS_ORIGIN is not set; cross-origin browser requests "
+                    "will be blocked")
+
 HTTP_TIMEOUT = 10  # seconds
 MAX_ENDPOINT_LENGTH = 2048
+# Above this many new events, send one summary instead of one push per event.
+MAX_EVENT_PUSHES = 3
 
 # Push services we are willing to send requests to (SSRF protection).
 # An entry starting with "." matches any subdomain.
@@ -41,7 +51,8 @@ ALLOWED_PUSH_HOSTS = (
 )
 # Deliberately strict: no userinfo, backslashes or non-default ports, so that
 # this check and the HTTP client cannot disagree about the destination host.
-ENDPOINT_PATTERN = re.compile(r"https://([a-z0-9.-]+)(?::443)?/[^\s\\]*",
+# Fragments are never sent, so they would only create duplicate subscriptions.
+ENDPOINT_PATTERN = re.compile(r"https://([a-z0-9.-]+)(?::443)?(/[^\s\\#]*)",
                               re.IGNORECASE)
 
 
@@ -76,8 +87,8 @@ class NoRedirectSession(requests.Session):
         return super().request(method, url, **kwargs)
 
 
-def allowed_push_host(endpoint):
-    """Return the endpoint's host if it is a known push service, else None."""
+def parse_endpoint(endpoint):
+    """Return (canonical URL, host) for a known push service, else None."""
     if not isinstance(endpoint, str) or len(endpoint) > MAX_ENDPOINT_LENGTH:
         return None
     match = ENDPOINT_PATTERN.fullmatch(endpoint)
@@ -86,7 +97,7 @@ def allowed_push_host(endpoint):
     host = match.group(1).lower()
     for allowed in ALLOWED_PUSH_HOSTS:
         if host == allowed or (allowed.startswith('.') and host.endswith(allowed)):
-            return host
+            return f"https://{host}{match.group(2)}", host
     return None
 
 
@@ -115,17 +126,17 @@ def index():
               supports_credentials=True)
 def subscribe():
     data = get_json_object()
-    endpoint = data.get('endpoint')
+    parsed = parse_endpoint(data.get('endpoint'))
     keys = data.get('keys')
     if not isinstance(keys, dict):
         keys = {}
     p256dh = keys.get('p256dh')
     auth = keys.get('auth')
 
-    host = allowed_push_host(endpoint)
-    if host is None:
+    if parsed is None:
         logging.warning('Subscription rejected: endpoint not allowed')
         return jsonify({'error': 'Invalid endpoint'}), 400
+    endpoint, host = parsed
     if not (isinstance(p256dh, str) and isinstance(auth, str)
             and are_valid_keys(p256dh, auth)):
         logging.warning('Subscription rejected: invalid keys')
@@ -152,7 +163,8 @@ def subscribe():
         "body": "今後、新着イベントがあれば通知します",
         "url": "https://hub.yamanashi.dev"
     })
-    push_data(subscription, payload)
+    if push_data(subscription, payload):
+        return jsonify({'error': 'Subscription is no longer valid'}), 410
     return jsonify({}), 201
 
 
@@ -163,9 +175,16 @@ def unsubscribe():
     endpoint = get_json_object().get('endpoint')
     if not isinstance(endpoint, str):
         return jsonify({'error': 'Invalid endpoint'}), 400
-    subscription = Subscription.query.filter_by(endpoint=endpoint).first()
-    if subscription:
-        db.session.delete(subscription)
+    # Rows saved before URLs were normalized may hold the URL as it was sent.
+    candidates = {endpoint}
+    parsed = parse_endpoint(endpoint)
+    if parsed:
+        candidates.add(parsed[0])
+    subscriptions = Subscription.query.filter(
+        Subscription.endpoint.in_(candidates)).all()
+    if subscriptions:
+        for subscription in subscriptions:
+            db.session.delete(subscription)
         db.session.commit()
         logging.info('Subscription deleted successfully')
     return jsonify({}), 200
@@ -173,16 +192,18 @@ def unsubscribe():
 
 def push_data(subscription, payload):
     """Send one notification. Never raises, so one bad subscription cannot
-    stop delivery to the others."""
+    stop delivery to the others.
+
+    Returns True if the push service reported the subscription as gone."""
     # Endpoints are effectively credentials, so only log the row id and host.
     label = 'subscription'
     try:
-        endpoint = subscription.endpoint
         label = f"subscription {subscription.id}"
-        host = allowed_push_host(endpoint)
-        if host is None:
+        parsed = parse_endpoint(subscription.endpoint)
+        if parsed is None:
             logging.warning(f"Skipped {label}: endpoint not allowed")
-            return
+            return False
+        endpoint, host = parsed
         label = f"{label} ({host})"
 
         with NoRedirectSession() as session:
@@ -206,16 +227,22 @@ def push_data(subscription, payload):
         logging.info(f"Push notification sent to {label}")
 
     except WebPushException as ex:
-        logging.error(f"Failed to send push notification to {label}: {ex}")
         # Response is falsy for 4xx/5xx, so compare with None explicitly.
-        if ex.response is not None and ex.response.status_code in (404, 410):
+        status = ex.response.status_code if ex.response is not None else None
+        # The message includes the response body, which may echo the endpoint.
+        logging.error(f"Failed to send push notification to {label}: "
+                      f"WebPushException (status {status})")
+        if status in (404, 410):
             delete_expired(subscription, label)
+            return True
 
     except Exception as ex:
         # The message may contain the full endpoint URL; log the type only.
         db.session.rollback()
         logging.error(f"Failed to send push notification to {label}: "
                       f"{type(ex).__name__}")
+
+    return False
 
 
 def delete_expired(subscription, label):
@@ -235,6 +262,20 @@ def is_new_event(e, last_uids):
     started_at = datetime.strptime(e.started_at, '%Y-%m-%dT%H:%M:%S%z')
     now = datetime.now(timezone.utc)
     return e.uid not in last_uids and started_at > now
+
+
+def build_messages(new_events):
+    if len(new_events) > MAX_EVENT_PUSHES:
+        return [{
+            "title": "山梨の新着イベント",
+            "body": f"新着イベントが{len(new_events)}件あります",
+            "url": "https://hub.yamanashi.dev"
+        }]
+    return [{
+        "title": "山梨の新着イベント",
+        "body": event.title,
+        "url": event.event_url
+    } for event in new_events]
 
 
 def check_new_events():
@@ -261,12 +302,9 @@ def check_new_events():
 
         for event in new_events:
             logging.info(f"New event found: {event.title} ({event.event_url})")
-            payload = json.dumps({
-                "title": "山梨の新着イベント",
-                "body": event.title,
-                "url": event.event_url
-            })
 
+        for message in build_messages(new_events):
+            payload = json.dumps(message)
             subscriptions = Subscription.query.all()
             for subscription in subscriptions:
                 push_data(subscription, payload)
