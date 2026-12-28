@@ -56,11 +56,11 @@ def test_many_events_become_one_summary(add_row, check, new, pushes):
 def test_message_contents():
     parsed = main.Event.from_json(events(4))
     assert main.build_messages(parsed[:1]) == [{
-        "title": "山梨の新着イベント", "body": "Title 0",
+        "title": main.config.NOTIFICATION_TITLE, "body": "Title 0",
         "url": "https://example.com/0"}]
     assert main.build_messages(parsed) == [{
-        "title": "山梨の新着イベント", "body": "新着イベントが4件あります",
-        "url": "https://hub.yamanashi.dev"}]
+        "title": main.config.NOTIFICATION_TITLE, "body": "新着イベントが4件あります",
+        "url": main.config.SITE_URL}]
 
 
 def test_bad_subscriptions_do_not_block_others(add_row, endpoints, check):

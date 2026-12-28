@@ -5,6 +5,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from pywebpush import webpush, WebPushException
 from apscheduler.schedulers.background import BackgroundScheduler
 from models import Event
+import config
 import requests
 import base64
 import json
@@ -179,9 +180,9 @@ def subscribe():
     logging.info(f'Subscription added successfully ({host})')
     # Send a test push notification
     payload = json.dumps({
-        "title": "山梨の新着イベント",
+        "title": config.NOTIFICATION_TITLE,
         "body": "今後、新着イベントがあれば通知します",
-        "url": "https://hub.yamanashi.dev"
+        "url": config.SITE_URL
     })
     if push_data(subscription, payload):
         return jsonify({'error': 'Subscription is no longer valid'}), 410
@@ -287,22 +288,21 @@ def is_new_event(e, last_uids):
 def build_messages(new_events):
     if len(new_events) > MAX_EVENT_PUSHES:
         return [{
-            "title": "山梨の新着イベント",
+            "title": config.NOTIFICATION_TITLE,
             "body": f"新着イベントが{len(new_events)}件あります",
-            "url": "https://hub.yamanashi.dev"
+            "url": config.SITE_URL
         }]
     return [{
-        "title": "山梨の新着イベント",
+        "title": config.NOTIFICATION_TITLE,
         "body": event.title,
         "url": event.event_url
     } for event in new_events]
 
 
 def check_new_events():
-    host = "https://api.event.yamanashi.dev"
     path = "/events"
     query = "?fields=uid,title,event_url,started_at"
-    url = f"{host}{path}{query}"
+    url = f"{config.API_ORIGIN}{path}{query}"
 
     response = requests.get(url, timeout=HTTP_TIMEOUT)
     response.raise_for_status()

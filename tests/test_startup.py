@@ -27,7 +27,7 @@ def test_refuses_to_start_without_vapid_settings(name):
 @pytest.mark.parametrize("value", [None, ""])
 def test_default_database_when_uri_is_not_set(tmp_path, value):
     # Run a copy, so that the default path is not the real database.
-    for name in ("main.py", "models.py"):
+    for name in ("main.py", "models.py", "config.py"):
         shutil.copy(ROOT / name, tmp_path)
     env = {k: v for k, v in os.environ.items() if k != "DATABASE_URI"}
     if value is not None:

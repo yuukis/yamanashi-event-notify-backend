@@ -109,6 +109,12 @@ docker-compose build --pull
 docker-compose up -d
 ```
 
+## Using it for another region
+
+Fork this repository and edit `config.py`: the API URL, the site URL and the notification title. Set `CROSS_ORIGIN` in `.env` to the origin of your site. `config.py` is part of the image, so rebuild it after a change.
+
+The container, directory and backup names contain `yamanashi`, but they are only used on the server and can stay as they are.
+
 ## API Endpoints
 ### Subscribe
 ```
