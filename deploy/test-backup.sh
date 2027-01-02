@@ -12,6 +12,14 @@ cd "$(dirname "$0")/.."
 unit=yamanashi-event-notify-backup
 backups=/var/lib/$unit
 
+# A CI machine has neither of these; a server does, even if --ci is given.
+for path in /opt/yamanashi-event-notify-backend $backups; do
+    if [ -e "$path" ]; then
+        echo "$path exists, so this looks like a real server. Nothing was changed." >&2
+        exit 2
+    fi
+done
+
 step() { echo "== $*"; }
 fail() { echo "FAILED: $*" >&2; journalctl -u $unit.service --no-pager -n 30 >&2; exit 1; }
 sql() {
@@ -90,11 +98,10 @@ sleep 3
 step "Keep old backups when subscriptions disappear"
 sql "DELETE FROM subscription"
 touch -d '20 days ago' $backups/subscriptions-old-n3.db
-for _ in 1 2; do
-    if systemctl start $unit.service; then fail "loss was not reported"; fi
-    [ -e $backups/subscriptions-old-n3.db ] || fail "good backup was removed"
-    sleep 1
-done
+# systemd refuses more than 5 starts in 10 seconds, and this is the third.
+if systemctl start $unit.service; then fail "loss was not reported"; fi
+[ -e $backups/subscriptions-old-n3.db ] || fail "good backup was removed"
+sleep 1
 add new1
 add new2
 if systemctl start $unit.service; then fail "new subscriptions hid the loss"; fi
