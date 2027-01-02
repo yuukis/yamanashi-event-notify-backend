@@ -12,6 +12,7 @@ import json
 import re
 from datetime import datetime, timezone
 from flask_cors import cross_origin
+from urllib.parse import quote
 import os
 import logging
 from dotenv import load_dotenv
@@ -285,6 +286,12 @@ def is_new_event(e, last_uids):
     return e.uid not in last_uids and started_at > now
 
 
+def build_event_page_url(uid):
+    # The site redirects this to the event's own page, or to its card on the
+    # top page if it has none.
+    return f"{config.SITE_URL.rstrip('/')}/event/{quote(uid, safe='')}"
+
+
 def build_messages(new_events):
     if len(new_events) > MAX_EVENT_PUSHES:
         return [{
@@ -295,7 +302,7 @@ def build_messages(new_events):
     return [{
         "title": config.NOTIFICATION_TITLE,
         "body": event.title,
-        "url": event.event_url
+        "url": build_event_page_url(event.uid)
     } for event in new_events]
 
 
