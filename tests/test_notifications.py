@@ -57,10 +57,15 @@ def test_message_contents():
     parsed = main.Event.from_json(events(4))
     assert main.build_messages(parsed[:1]) == [{
         "title": main.config.NOTIFICATION_TITLE, "body": "Title 0",
-        "url": "https://example.com/0"}]
+        "url": f"{main.config.SITE_URL}/event/event-0"}]
     assert main.build_messages(parsed) == [{
         "title": main.config.NOTIFICATION_TITLE, "body": "新着イベントが4件あります",
         "url": main.config.SITE_URL}]
+
+
+def test_event_page_url_escapes_uid():
+    assert main.build_event_page_url("event_415940@connpass.com") == (
+        f"{main.config.SITE_URL}/event/event_415940%40connpass.com")
 
 
 def test_bad_subscriptions_do_not_block_others(add_row, endpoints, check):
