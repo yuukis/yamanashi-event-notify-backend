@@ -13,6 +13,7 @@ import re
 from datetime import datetime, timezone
 from flask_cors import cross_origin
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 import os
 import logging
 from dotenv import load_dotenv
@@ -47,6 +48,7 @@ SUMMARY_TITLES = 2
 # With the default of 0 they drop it immediately.
 PUSH_TTL = 3 * 24 * 60 * 60  # seconds
 WEEKDAYS = "月火水木金土日"
+DISPLAY_TIME_ZONE = ZoneInfo(config.TIME_ZONE)
 
 # Push services we are willing to send requests to (SSRF protection).
 # An entry starting with "." matches any subdomain.
@@ -310,12 +312,13 @@ def format_date(date, current_year):
 
 
 def format_period(event, now):
-    """Such as "1/31(日) 13:30〜17:00", in the time zone the API returns."""
-    start = parse_time(event.started_at)
-    year = now.astimezone(start.tzinfo).year
+    """Such as "1/31(日) 13:30〜17:00", in config.TIME_ZONE. The API may
+    return times in another zone, such as UTC from some calendar feeds."""
+    start = parse_time(event.started_at).astimezone(DISPLAY_TIME_ZONE)
+    year = now.astimezone(DISPLAY_TIME_ZONE).year
     text = f"{format_date(start, year)} {start.hour}:{start.minute:02}〜"
     try:
-        end = parse_time(event.ended_at)
+        end = parse_time(event.ended_at).astimezone(DISPLAY_TIME_ZONE)
     except (TypeError, ValueError):
         return text  # The end is optional; never lose a notification over it.
     if end.date() != start.date():
@@ -343,17 +346,19 @@ def build_summary_message(events):
     }
 
 
+def get_ttl(events, now):
+    """Up to PUSH_TTL, but not past the start of the last of the events."""
+    last_start = max(parse_time(event.started_at) for event in events)
+    until_start = int((last_start - now).total_seconds())
+    return max(0, min(PUSH_TTL, until_start))
+
+
 def build_messages(new_events, now):
     """Return (message, ttl) pairs."""
     if len(new_events) > MAX_EVENT_PUSHES:
-        return [(build_summary_message(new_events), PUSH_TTL)]
-    messages = []
-    for event in new_events:
-        # Do not deliver it once the event has started.
-        until_start = int((parse_time(event.started_at) - now).total_seconds())
-        messages.append((build_event_message(event, now),
-                         max(0, min(PUSH_TTL, until_start))))
-    return messages
+        return [(build_summary_message(new_events), get_ttl(new_events, now))]
+    return [(build_event_message(event, now), get_ttl([event], now))
+            for event in new_events]
 
 
 def check_new_events():

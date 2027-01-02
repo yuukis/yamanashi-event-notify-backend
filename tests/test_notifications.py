@@ -83,9 +83,15 @@ def test_event_message_body(fields, body):
     assert main.build_event_message(make_event(**fields), NOW)["body"] == body
 
 
-def test_year_is_compared_in_the_time_zone_of_the_event():
+def test_year_is_compared_in_the_display_time_zone():
     new_year_in_japan = datetime(2026, 12, 31, 15, 0, tzinfo=timezone.utc)
     assert main.format_period(make_event(), new_year_in_japan).startswith("1/31")
+
+
+def test_times_are_shown_in_the_display_time_zone():
+    event = make_event(started_at="2027-01-30T16:30:00+00:00",
+                       ended_at="2027-01-30T20:00:00+00:00")
+    assert main.format_period(event, NOW) == "1/31(日) 1:30〜5:00"
 
 
 def test_summary_message():
@@ -100,6 +106,14 @@ def test_event_is_not_delivered_after_it_starts():
     event = make_event(started_at="2027-01-03T11:00:00+09:00")
     [(_, ttl)] = main.build_messages([event], NOW)
     assert ttl == 2 * 60 * 60
+
+
+def test_summary_is_not_delivered_after_the_last_event_starts():
+    # Not in order of start time; 2, 5, 3 and 4 hours from NOW.
+    new = [make_event(started_at=f"2027-01-03T{hour}:00:00+09:00")
+           for hour in (11, 14, 12, 13)]
+    [(_, ttl)] = main.build_messages(new, NOW)
+    assert ttl == 5 * 60 * 60
 
 
 def test_event_page_url_escapes_uid():
