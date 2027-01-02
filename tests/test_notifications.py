@@ -1,4 +1,5 @@
 import logging
+from datetime import datetime, timezone
 from unittest import mock
 
 import pytest
@@ -7,6 +8,7 @@ import main
 from conftest import P256DH
 
 FCM = "https://fcm.googleapis.com/fcm/send/"
+NOW = datetime(2027, 1, 3, 0, 0, tzinfo=timezone.utc)
 
 
 def events(count, started_at="2099-01-01T00:00:00+09:00"):
@@ -53,14 +55,65 @@ def test_many_events_become_one_summary(add_row, check, new, pushes):
     assert len(check(events(new))) == pushes
 
 
-def test_message_contents():
+def make_event(title="甲斐国もくもく会 #35", started_at="2027-01-31T13:30:00+09:00",
+               ended_at="2027-01-31T17:00:00+09:00", place="山梨県立図書館"):
+    return main.Event("event-0", title, "https://example.com/0", started_at,
+                      ended_at, place)
+
+
+def test_event_message():
+    assert main.build_messages([make_event()], NOW) == [({
+        "title": "甲斐国もくもく会 #35",
+        "body": "✨新着 ・ 1/31(日) 13:30〜17:00\n📍山梨県立図書館",
+        "url": f"{main.config.SITE_URL}/event/event-0"}, main.PUSH_TTL)]
+
+
+@pytest.mark.parametrize("fields, body", [
+    ({"place": None}, "✨新着 ・ 1/31(日) 13:30〜17:00"),
+    ({"place": ""}, "✨新着 ・ 1/31(日) 13:30〜17:00"),
+    ({"ended_at": None, "place": None}, "✨新着 ・ 1/31(日) 13:30〜"),
+    ({"ended_at": "", "place": None}, "✨新着 ・ 1/31(日) 13:30〜"),
+    ({"ended_at": "2027-02-01T09:05:00+09:00", "place": None},
+     "✨新着 ・ 1/31(日) 13:30〜2/1(月) 9:05"),
+    ({"started_at": "2028-01-10T09:00:00+09:00",
+      "ended_at": "2028-01-10T10:00:00+09:00", "place": None},
+     "✨新着 ・ 2028/1/10(月) 9:00〜10:00"),
+])
+def test_event_message_body(fields, body):
+    assert main.build_event_message(make_event(**fields), NOW)["body"] == body
+
+
+def test_year_is_compared_in_the_display_time_zone():
+    new_year_in_japan = datetime(2026, 12, 31, 15, 0, tzinfo=timezone.utc)
+    assert main.format_period(make_event(), new_year_in_japan).startswith("1/31")
+
+
+def test_times_are_shown_in_the_display_time_zone():
+    event = make_event(started_at="2027-01-30T16:30:00+00:00",
+                       ended_at="2027-01-30T20:00:00+00:00")
+    assert main.format_period(event, NOW) == "1/31(日) 1:30〜5:00"
+
+
+def test_summary_message():
     parsed = main.Event.from_json(events(4))
-    assert main.build_messages(parsed[:1]) == [{
-        "title": main.config.NOTIFICATION_TITLE, "body": "Title 0",
-        "url": f"{main.config.SITE_URL}/event/event-0"}]
-    assert main.build_messages(parsed) == [{
-        "title": main.config.NOTIFICATION_TITLE, "body": "新着イベントが4件あります",
-        "url": main.config.SITE_URL}]
+    assert main.build_messages(parsed, NOW) == [({
+        "title": "✨新着イベントが4件あります",
+        "body": "Title 0、Title 1 ほか2件",
+        "url": main.config.SITE_URL}, main.PUSH_TTL)]
+
+
+def test_event_is_not_delivered_after_it_starts():
+    event = make_event(started_at="2027-01-03T11:00:00+09:00")
+    [(_, ttl)] = main.build_messages([event], NOW)
+    assert ttl == 2 * 60 * 60
+
+
+def test_summary_is_not_delivered_after_the_last_event_starts():
+    # Not in order of start time; 2, 5, 3 and 4 hours from NOW.
+    new = [make_event(started_at=f"2027-01-03T{hour}:00:00+09:00")
+           for hour in (11, 14, 12, 13)]
+    [(_, ttl)] = main.build_messages(new, NOW)
+    assert ttl == 5 * 60 * 60
 
 
 def test_event_page_url_escapes_uid():
@@ -93,6 +146,13 @@ def test_pushes_have_a_timeout(add_row, check, push_service):
     check([])
     check(events(1))
     assert push_service.timeouts == [main.HTTP_TIMEOUT]
+
+
+def test_push_services_keep_event_pushes(add_row, check, push_service):
+    add_row(FCM + "a")
+    check([])
+    check(events(1))
+    assert push_service.ttls == [main.PUSH_TTL]
 
 
 def test_endpoints_are_not_logged(add_row, check, caplog):

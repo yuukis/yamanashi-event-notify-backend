@@ -13,6 +13,7 @@ import re
 from datetime import datetime, timezone
 from flask_cors import cross_origin
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 import os
 import logging
 from dotenv import load_dotenv
@@ -41,6 +42,13 @@ HTTP_TIMEOUT = 10  # seconds
 MAX_ENDPOINT_LENGTH = 2048
 # Above this many new events, send one summary instead of one push per event.
 MAX_EVENT_PUSHES = 3
+# How many event titles the summary lists before "ほかn件".
+SUMMARY_TITLES = 2
+# How long push services keep a notification for a device that is offline.
+# With the default of 0 they drop it immediately.
+PUSH_TTL = 3 * 24 * 60 * 60  # seconds
+WEEKDAYS = "月火水木金土日"
+DISPLAY_TIME_ZONE = ZoneInfo(config.TIME_ZONE)
 
 # Push services we are willing to send requests to (SSRF protection).
 # An entry starting with "." matches any subdomain.
@@ -212,9 +220,11 @@ def unsubscribe():
     return jsonify({}), 200
 
 
-def push_data(subscription, payload):
+def push_data(subscription, payload, ttl=0):
     """Send one notification. Never raises, so one bad subscription cannot
     stop delivery to the others.
+
+    ttl is how many seconds the push service keeps it for an offline device.
 
     Returns True if the push service reported the subscription as gone."""
     # Endpoints are effectively credentials, so only log the row id and host.
@@ -243,6 +253,7 @@ def push_data(subscription, payload):
                     "sub": f"mailto:{VAPID_EMAIL}",
                     "aud": f"https://{host}"
                 },
+                ttl=ttl,
                 timeout=HTTP_TIMEOUT,
                 requests_session=session
             )
@@ -277,13 +288,16 @@ def delete_expired(subscription, label):
         logging.error(f"Failed to delete {label}: {type(ex).__name__}")
 
 
+def parse_time(value):
+    return datetime.strptime(value, '%Y-%m-%dT%H:%M:%S%z')
+
+
 def is_new_event(e, last_uids):
     if last_uids is None:
         return False
 
-    started_at = datetime.strptime(e.started_at, '%Y-%m-%dT%H:%M:%S%z')
     now = datetime.now(timezone.utc)
-    return e.uid not in last_uids and started_at > now
+    return e.uid not in last_uids and parse_time(e.started_at) > now
 
 
 def build_event_page_url(uid):
@@ -292,23 +306,64 @@ def build_event_page_url(uid):
     return f"{config.SITE_URL.rstrip('/')}/event/{quote(uid, safe='')}"
 
 
-def build_messages(new_events):
-    if len(new_events) > MAX_EVENT_PUSHES:
-        return [{
-            "title": config.NOTIFICATION_TITLE,
-            "body": f"新着イベントが{len(new_events)}件あります",
-            "url": config.SITE_URL
-        }]
-    return [{
-        "title": config.NOTIFICATION_TITLE,
-        "body": event.title,
+def format_date(date, current_year):
+    year = f"{date.year}/" if date.year != current_year else ""
+    return f"{year}{date.month}/{date.day}({WEEKDAYS[date.weekday()]})"
+
+
+def format_period(event, now):
+    """Such as "1/31(日) 13:30〜17:00", in config.TIME_ZONE. The API may
+    return times in another zone, such as UTC from some calendar feeds."""
+    start = parse_time(event.started_at).astimezone(DISPLAY_TIME_ZONE)
+    year = now.astimezone(DISPLAY_TIME_ZONE).year
+    text = f"{format_date(start, year)} {start.hour}:{start.minute:02}〜"
+    try:
+        end = parse_time(event.ended_at).astimezone(DISPLAY_TIME_ZONE)
+    except (TypeError, ValueError):
+        return text  # The end is optional; never lose a notification over it.
+    if end.date() != start.date():
+        text += f"{format_date(end, year)} "
+    return f"{text}{end.hour}:{end.minute:02}"
+
+
+def build_event_message(event, now):
+    lines = [f"✨新着 ・ {format_period(event, now)}"]
+    if event.place:
+        lines.append(f"📍{event.place}")
+    return {
+        "title": event.title,
+        "body": "\n".join(lines),
         "url": build_event_page_url(event.uid)
-    } for event in new_events]
+    }
+
+
+def build_summary_message(events):
+    titles = "、".join(event.title for event in events[:SUMMARY_TITLES])
+    return {
+        "title": f"✨新着イベントが{len(events)}件あります",
+        "body": f"{titles} ほか{len(events) - SUMMARY_TITLES}件",
+        "url": config.SITE_URL
+    }
+
+
+def get_ttl(events, now):
+    """Up to PUSH_TTL, but not past the start of the last of the events."""
+    last_start = max(parse_time(event.started_at) for event in events)
+    until_start = int((last_start - now).total_seconds())
+    return max(0, min(PUSH_TTL, until_start))
+
+
+def build_messages(new_events, now):
+    """Return (message, ttl) pairs."""
+    if len(new_events) > MAX_EVENT_PUSHES:
+        return [(build_summary_message(new_events), get_ttl(new_events, now))]
+    return [(build_event_message(event, now), get_ttl([event], now))
+            for event in new_events]
 
 
 def check_new_events():
     path = "/events"
-    query = "?fields=uid,title,event_url,started_at"
+    query = "?fields=uid,title,event_url,started_at,ended_at,place"
     url = f"{config.API_ORIGIN}{path}{query}"
 
     response = requests.get(url, timeout=HTTP_TIMEOUT)
@@ -330,11 +385,12 @@ def check_new_events():
         for event in new_events:
             logging.info(f"New event found: {event.title} ({event.event_url})")
 
-        for message in build_messages(new_events):
+        now = datetime.now(timezone.utc)
+        for message, ttl in build_messages(new_events, now):
             payload = json.dumps(message)
             subscriptions = Subscription.query.all()
             for subscription in subscriptions:
-                push_data(subscription, payload)
+                push_data(subscription, payload, ttl)
 
 
 scheduler = BackgroundScheduler()

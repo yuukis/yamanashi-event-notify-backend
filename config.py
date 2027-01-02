@@ -8,5 +8,9 @@ API_ORIGIN = "https://api.event.yamanashi.dev"
 # SITE_URL/event/<uid>, so the site must handle that path.
 SITE_URL = "https://hub.yamanashi.dev"
 
-# Title of every notification.
+# Time zone of the dates and times shown in notifications.
+TIME_ZONE = "Asia/Tokyo"
+
+# Title of the notification that confirms a new subscription. Notifications
+# about events use the event's title instead.
 NOTIFICATION_TITLE = "山梨の新着イベント"
