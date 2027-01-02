@@ -8,5 +8,6 @@ API_ORIGIN = "https://api.event.yamanashi.dev"
 # SITE_URL/event/<uid>, so the site must handle that path.
 SITE_URL = "https://hub.yamanashi.dev"
 
-# Title of every notification.
+# Title of the notification that confirms a new subscription. Notifications
+# about events use the event's title instead.
 NOTIFICATION_TITLE = "山梨の新着イベント"

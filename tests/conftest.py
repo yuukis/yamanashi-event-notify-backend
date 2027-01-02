@@ -56,10 +56,12 @@ class PushService:
     def __init__(self):
         self.sent = []
         self.timeouts = []
+        self.ttls = []
 
     def send(self, _adapter, request, **kwargs):
         self.sent.append(request.url)
         self.timeouts.append(kwargs.get("timeout"))
+        self.ttls.append(int(request.headers["ttl"]))
         if "unreachable" in request.url:
             raise requests.ConnectionError(request.url)
         response = requests.Response()
